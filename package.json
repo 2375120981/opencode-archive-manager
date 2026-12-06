@@ -1,0 +1,19 @@
+{
+  "name": "opencode-archive-manager",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Session and project archive for OpenCode Desktop",
+  "exports": {
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "scripts": {
+    "build": "vite build --configLoader native"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.4.5",
+    "solid-js": "^1.9.0",
+    "vite": "^7.0.0",
+    "vite-plugin-solid": "^2.11.0"
+  }
+}
