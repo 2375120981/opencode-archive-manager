@@ -1,6 +1,7 @@
-import { Command, Plugin, Style, TitlebarItem, type Context } from "@opencode/plugin/gui"
-import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
-import { archiveBridge } from "./bridge"
+import { Command, Plugin, Slot, Style, type Context } from "@opencode/plugin/gui"
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { Portal } from "solid-js/web"
+import { archiveBridge, type ArchiveState } from "./bridge"
 import { main } from "./main"
 import css from "./archive.css?inline"
 
@@ -52,7 +53,10 @@ export default Plugin.define({
     onCleanup(() => clearInterval(retry))
 
     const open = (page: Page = "sessions") => ctx.dialogs.open(() => <Archive ctx={ctx} initialPage={page} />)
-    ctx.add(TitlebarItem, { id: "archive", label: "归档", icon: "archive", run: () => open() })
+    ctx.add(Slot, {
+      at: "window.bottom",
+      render: () => <ArchiveEntry ctx={ctx} open={() => open()} />,
+    })
     ctx.add(Command, { id: "open", title: "打开归档", keywords: "archive", run: () => { open() } })
     ctx.add(Command, {
       id: "manage-projects",
@@ -81,6 +85,34 @@ export default Plugin.define({
     }))
   },
 })
+
+function ArchiveEntry(props: { ctx: Context; open: () => void }) {
+  const mount = document.createElement("div")
+  mount.className = "oc-archive-sidebar-entry"
+  onMount(() => {
+    // Desktop 2.4.5 exposes no sidebar slot. Follow the settings row across sidebar remounts.
+    const selector = '#vertical-tabs-sidebar [data-action="vertical-tabs-settings"]'
+    const place = () => {
+      const settings = document.querySelector(selector)
+      if (settings && settings.nextElementSibling !== mount) settings.after(mount)
+      else if (!settings) mount.remove()
+    }
+    const observer = new MutationObserver(place)
+    observer.observe(document.body, { childList: true, subtree: true })
+    place()
+    onCleanup(() => {
+      observer.disconnect()
+      mount.remove()
+    })
+  })
+  return (
+    <Portal mount={mount}>
+      <props.ctx.ui.Button class="oc-archive-sidebar-button" icon="archive" variant="ghost-muted" onClick={props.open}>
+        归档
+      </props.ctx.ui.Button>
+    </Portal>
+  )
+}
 
 function Archive(props: { ctx: Context; initialPage: Page }) {
   const { ctx } = props
@@ -173,15 +205,18 @@ function Archive(props: { ctx: Context; initialPage: Page }) {
     await archive.session({ id: row.id, action })
     await reloadSessions()
   })
-  const alterProject = (id: string, action: "restore" | "delete") => run(async () => {
+  const alterProject = (row: ArchiveState["projects"][number], action: "restore" | "delete") => run(async () => {
     if (action === "delete" && !await ctx.dialogs.confirm({
-      title: "删除已归档项目？",
-      description: "从插件的项目列表和归档中移除此项目。项目目录和聊天记录仍可在 OpenCode 中访问。",
-      confirm: "删除",
+      title: "永久删除项目及所有聊天？",
+      description: `「${row.name}」(${row.directory}) 在 OpenCode 中的项目记录、所有聊天及子会话都会被永久删除。磁盘上的目录和文件会保留。`,
+      confirm: "永久删除",
       cancel: "取消",
       danger: true,
     })) return
-    await archive.project({ id, action })
+    await archive.project({ id: row.id, action })
+    if (action === "delete") {
+      ctx.toast.show({ title: "已永久删除项目及聊天", description: "如原生项目列表仍显示旧记录，重启 OpenCode 后再查看。" })
+    }
   })
   const retention = () => days() ?? String(archive.state()?.retentionDays ?? 0)
   const save = () => run(async () => {
@@ -244,14 +279,15 @@ function Archive(props: { ctx: Context; initialPage: Page }) {
 
         <Show when={page() === "projects"}>
           <Show when={archive.state()} fallback={<p role="status">正在读取项目…</p>}>
-            {(state) => <For each={state().projects.filter((row) => !row.deleted && row.archivedAt !== undefined && matches(row.name, row.directory))
+            {(state) => <For each={state().projects.filter((row) => row.archivedAt !== undefined && matches(row.name, row.directory))
               .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))} fallback={<p>没有匹配的归档项目。</p>}>
               {(row) => <div class="oc-archive-row">
                 <div class="oc-archive-detail">
                   <strong>{row.name}</strong><span>{row.directory}</span><span>归档于 {date(row.archivedAt!)}</span>
+                  <Show when={row.deleted}><span>旧版仅从插件列表移除，尚未永久删除</span></Show>
                 </div>
-                <ui.Button size="small" disabled={busy()} onClick={() => void alterProject(row.id, "restore")}>取消归档</ui.Button>
-                <ui.Button size="small" variant="danger" disabled={busy()} onClick={() => void alterProject(row.id, "delete")}>删除</ui.Button>
+                <ui.Button size="small" disabled={busy()} onClick={() => void alterProject(row, "restore")}>取消归档</ui.Button>
+                <ui.Button size="small" variant="danger" disabled={busy()} onClick={() => void alterProject(row, "delete")}>永久删除</ui.Button>
               </div>}
             </For>}
           </Show>

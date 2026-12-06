@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin/gui"
 import { archiveBridge, archiveState } from "./bridge"
+import { deleteProjectRecord, projectDatabase, sameDirectory } from "./project-delete"
 
 const day = 86_400_000
 const request = () => ({ signal: AbortSignal.timeout(10_000) })
@@ -79,14 +80,46 @@ export const main: Plugin.MainSetup = (ctx) => {
       })
       bridge.changed()
     },
-    project({ id, action }) {
-      store.update((draft) => {
-        const entry = draft.projects.find((item) => item.id === id && !item.deleted && item.archivedAt !== undefined)
-        if (!entry) return
-        if (action === "delete") entry.deleted = true
-        else delete entry.archivedAt
+    project({ id, action }, caller) {
+      return enqueue(async () => {
+        const entry = store.value.projects.find((item) => item.id === id && item.archivedAt !== undefined)
+        if (!entry) throw new Error("找不到此项目的归档记录")
+        if (action === "restore") {
+          store.update((draft) => {
+            const item = draft.projects.find((project) => project.id === id)!
+            delete item.archivedAt
+            item.deleted = false
+          })
+          bridge.changed()
+          return
+        }
+
+        const signal = AbortSignal.any([ctx.signal, caller.signal, AbortSignal.timeout(15_000)])
+        const client = ctx.client
+        const [database, projects, info] = await Promise.all([
+          projectDatabase(ctx, signal),
+          client.project.list({ archived: true }, { signal }),
+          client.server.info({ signal }),
+        ])
+        if (info.version !== ctx.cli.version) throw new Error("本地 OpenCode 服务器版本不匹配")
+        const matches = projects.filter((project) => project.id !== "global" && sameDirectory(project.canonical, entry.directory))
+        if (matches.length !== 1) throw new Error("无法唯一匹配此目录在 OpenCode 中的项目记录，请刷新后重试")
+        if (!windowsReady()) throw new Error("请等所有 OpenCode 窗口加载完成后重试")
+        const running = await client.session.active({ signal })
+        signal.throwIfAborted()
+        if (!windowsReady()) throw new Error("OpenCode 窗口状态已变化，请重试")
+        const protectedIDs = new Set(Object.keys(running))
+        for (const ids of open.values()) for (const sessionID of ids) protectedIDs.add(sessionID)
+        const deleted = new Set(deleteProjectRecord(database, {
+          id: matches[0].id, directory: matches[0].canonical,
+        }, protectedIDs))
+        for (const sessionID of deleted) pending.delete(sessionID)
+        store.update((draft) => {
+          draft.projects = draft.projects.filter((project) => !sameDirectory(project.directory, entry.directory))
+          draft.automatic = draft.automatic.filter((session) => !deleted.has(session.id))
+        })
+        bridge.changed()
       })
-      bridge.changed()
     },
   })
 
